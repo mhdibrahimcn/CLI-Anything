@@ -77,12 +77,6 @@ class FakeMac:
             self.opened.append(args[1])
             return subprocess.CompletedProcess(args, 0, "", "")
         script = args[2]
-        if script.endswith('keystroke ""'):
-            if self.accessibility:
-                return subprocess.CompletedProcess(args, 0, "", "")
-            return subprocess.CompletedProcess(
-                args, 1, "", "osascript is not allowed to send keystrokes. (1002)"
-            )
         if "frontmost" in script:
             return subprocess.CompletedProcess(args, 0, "true\n", "")
         if "keystroke return" in script:
@@ -91,6 +85,12 @@ class FakeMac:
                 record_sent(self.data_path, self.text)
             return subprocess.CompletedProcess(args, 0, "", "")
         raise AssertionError(script)
+
+
+@pytest.fixture(autouse=True)
+def granted(monkeypatch):
+    """Never ask the real macOS; tests that need a refusal override this."""
+    monkeypatch.setattr(core, "_ax_trusted", lambda: True)
 
 
 @pytest.fixture
@@ -189,6 +189,7 @@ def test_old_identical_message_does_not_count_as_sent(data, monkeypatch):
 def test_send_refuses_without_accessibility(data, monkeypatch):
     fake = FakeMac(data, accessibility=False)
     monkeypatch.setattr(core.subprocess, "run", fake)
+    monkeypatch.setattr(core, "_ax_trusted", lambda: False)
     with pytest.raises(core.WhatsAppError, match="Accessibility"):
         core.send("Bilal", "hello", load_delay=0)
     assert fake.opened == [] and fake.returns == 0

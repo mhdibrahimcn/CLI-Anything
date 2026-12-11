@@ -141,12 +141,22 @@ def _osascript(script):
     return subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
 
 
+def _ax_trusted():
+    """Ask macOS whether this process (via its parent app) may post keystrokes."""
+    import ctypes
+
+    services = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+    )
+    services.AXIsProcessTrusted.restype = ctypes.c_bool
+    return bool(services.AXIsProcessTrusted())
+
+
 def check_accessibility():
-    # An empty keystroke types nothing but fails the same way a real one does
-    # without the permission. "UI elements enabled" is a legacy setting that
-    # reads false on current macOS even when keystrokes are allowed.
-    result = _osascript('tell application "System Events" to keystroke ""')
-    if result.returncode != 0:
+    # Not an osascript probe: "UI elements enabled" reads false even when
+    # keystrokes are allowed, and an empty keystroke passes even when they
+    # are not.
+    if not _ax_trusted():
         raise WhatsAppError(
             "This app needs Accessibility permission to press Return in WhatsApp.\n"
             "System Settings > Privacy & Security > Accessibility: turn on the app you run this from "
