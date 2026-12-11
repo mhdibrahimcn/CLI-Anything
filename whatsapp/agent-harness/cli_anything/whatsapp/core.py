@@ -142,8 +142,11 @@ def _osascript(script):
 
 
 def check_accessibility():
-    result = _osascript('tell application "System Events" to get UI elements enabled')
-    if result.stdout.strip() != "true":
+    # An empty keystroke types nothing but fails the same way a real one does
+    # without the permission. "UI elements enabled" is a legacy setting that
+    # reads false on current macOS even when keystrokes are allowed.
+    result = _osascript('tell application "System Events" to keystroke ""')
+    if result.returncode != 0:
         raise WhatsAppError(
             "This app needs Accessibility permission to press Return in WhatsApp.\n"
             "System Settings > Privacy & Security > Accessibility: turn on the app you run this from "

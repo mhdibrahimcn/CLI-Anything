@@ -77,8 +77,12 @@ class FakeMac:
             self.opened.append(args[1])
             return subprocess.CompletedProcess(args, 0, "", "")
         script = args[2]
-        if "UI elements enabled" in script:
-            return subprocess.CompletedProcess(args, 0, "true\n" if self.accessibility else "false\n", "")
+        if script.endswith('keystroke ""'):
+            if self.accessibility:
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return subprocess.CompletedProcess(
+                args, 1, "", "osascript is not allowed to send keystrokes. (1002)"
+            )
         if "frontmost" in script:
             return subprocess.CompletedProcess(args, 0, "true\n", "")
         if "keystroke return" in script:
