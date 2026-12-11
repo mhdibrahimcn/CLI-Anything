@@ -261,3 +261,177 @@ def send(
         "status": "unconfirmed",
         "note": "Return was pressed but the message did not show up in WhatsApp's database. Check the app.",
     }
+
+
+# Files --------------------------------------------------------------------------
+#
+# WhatsApp for Mac takes a file pasted into a chat: images and videos open its
+# media preview (where a caption can be typed), anything else goes as a document.
+# There is no menu item or shortcut for "send as document", and the attach button
+# is not reachable from scripts, so a photo or video cannot be forced to go as a
+# document yet.
+
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".heic", ".heif", ".webp"}
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".3gp"}
+MAX_FILE_BYTES = 2 * 1024**3  # WhatsApp's limit for any file
+KIND_BY_MESSAGE_TYPE = {1: "image", 2: "video", 8: "document"}
+
+_COPY_FILE_JS = """ObjC.import("AppKit");
+function run(argv) {
+  var board = $.NSPasteboard.generalPasteboard;
+  board.clearContents;
+  return board.writeObjects($([$.NSURL.fileURLWithPath(argv[0])])) ? "ok" : "failed";
+}"""
+
+
+def file_kind(path):
+    suffix = Path(path).suffix.lower()
+    if suffix in IMAGE_SUFFIXES:
+        return "image"
+    if suffix in VIDEO_SUFFIXES:
+        return "video"
+    return "document"
+
+
+def _check_file(path, as_document):
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise WhatsAppError(f"No file at {path}.")
+    path = path.resolve()
+    size = path.stat().st_size
+    if size == 0:
+        raise WhatsAppError(f"{path.name} is empty.")
+    if size > MAX_FILE_BYTES:
+        raise WhatsAppError(f"{path.name} is {size / 1024**3:.1f} GB; WhatsApp's limit is 2 GB.")
+    if not os.access(path, os.R_OK):
+        raise WhatsAppError(f"Can't read {path}.")
+    kind = file_kind(path)
+    if as_document and kind != "document":
+        raise WhatsAppError(
+            f"Sending a {kind} as a document isn't supported yet: WhatsApp for Mac has no "
+            f"menu item or shortcut for it. Send it as a {kind}, or zip it first."
+        )
+    return path, size, kind
+
+
+def _jxa(script, *args):
+    return subprocess.run(
+        ["osascript", "-l", "JavaScript", "-e", script, *args], capture_output=True, text=True
+    )
+
+
+def _clipboard_text():
+    result = subprocess.run(["pbpaste"], capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _set_clipboard_text(text):
+    subprocess.run(["pbcopy"], input=text, capture_output=True, text=True)
+
+
+def _paste():
+    result = _osascript(
+        f'tell application "System Events" to tell '
+        f'(first process whose bundle identifier is "{BUNDLE_ID}") to keystroke "v" using command down'
+    )
+    if result.returncode != 0:
+        raise WhatsAppError(f"Could not paste into WhatsApp: {result.stderr.strip()}")
+
+
+def _find_sent_file(since):
+    """Return (chat JID, kind) of an outgoing image, video or document recorded after `since`."""
+    try:
+        conn = _connect("ChatStorage.sqlite")
+    except WhatsAppError:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT s.ZCONTACTJID, m.ZMESSAGETYPE FROM ZWAMESSAGE m "
+            "JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION "
+            "WHERE m.ZISFROMME = 1 AND m.ZMESSAGETYPE IN (1, 2, 8) AND m.ZMESSAGEDATE >= ? "
+            "ORDER BY m.ZMESSAGEDATE DESC LIMIT 1",
+            (since - APPLE_EPOCH - 2,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return (row[0], KIND_BY_MESSAGE_TYPE[row[1]]) if row else None
+
+
+def send_file(
+    target,
+    path,
+    *,
+    caption="",
+    as_document=False,
+    dry_run=False,
+    load_delay=1.5,
+    attach_delay=2.5,
+    confirm_timeout=30.0,
+    restore_focus=True,
+):
+    """Send an image, video or document to a contact through the WhatsApp Mac app.
+
+    The file is pasted into the chat; a caption, if any, goes into WhatsApp's
+    preview before Return. Text on the clipboard is put back afterwards.
+    """
+    path, size, kind = _check_file(path, as_document)
+    contact = resolve(target)
+    result = {
+        "to": contact.name,
+        "phone": contact.phone,
+        "file": str(path),
+        "kind": kind,
+        "size": size,
+    }
+    if caption:
+        result["caption"] = caption
+    if dry_run:
+        return {**result, "status": "dry-run"}
+
+    check_accessibility()
+    previous = _frontmost_app() if restore_focus else ""
+    saved_clipboard = _clipboard_text()
+    started = time.time()
+    opened = subprocess.run(
+        ["open", f"whatsapp://send?phone={contact.phone}"], capture_output=True, text=True
+    )
+    if opened.returncode != 0:
+        raise WhatsAppError(f"Could not open WhatsApp: {opened.stderr.strip()}")
+
+    try:
+        deadline = time.time() + 10
+        while not _whatsapp_frontmost():
+            if time.time() > deadline:
+                raise WhatsAppError("WhatsApp did not come to the front. Nothing was sent.")
+            time.sleep(0.2)
+        time.sleep(load_delay)
+        copied = _jxa(_COPY_FILE_JS, str(path))
+        if copied.stdout.strip() != "ok":
+            raise WhatsAppError(f"Could not put {path.name} on the clipboard. Nothing was sent.")
+        _paste()
+        time.sleep(attach_delay)
+        if caption:
+            _set_clipboard_text(caption)
+            _paste()
+            time.sleep(0.3)
+        _press_return()
+        time.sleep(0.3)
+    finally:
+        _restore_focus(previous)
+        if saved_clipboard:
+            _set_clipboard_text(saved_clipboard)
+
+    deadline = time.time() + confirm_timeout
+    while time.time() < deadline:
+        found = _find_sent_file(started)
+        if found:
+            chat, sent_kind = found
+            return {**result, "status": "sent", "chat": chat, "sent_as": sent_kind}
+        time.sleep(0.5)
+    return {
+        **result,
+        "status": "unconfirmed",
+        "note": "Return was pressed but no file showed up in WhatsApp's database. Check the app.",
+    }

@@ -53,6 +53,34 @@ def send(ctx, to, message, dry_run):
         sys.exit(2)
 
 
+@cli.command("send-file")
+@click.argument("to")
+@click.argument("path", type=click.Path(dir_okay=False))
+@click.option("--caption", default="", help="Caption shown under a photo or video.")
+@click.option("--as-document", is_flag=True, help="Send as a document (photos and videos: not supported yet).")
+@click.option("--dry-run", is_flag=True, help="Check the recipient and file without sending.")
+@click.pass_context
+def send_file(ctx, to, path, caption, as_document, dry_run):
+    """Send the file at PATH to TO (a contact name or a phone number with country code)."""
+    try:
+        result = core.send_file(to, path, caption=caption, as_document=as_document, dry_run=dry_run)
+    except core.WhatsAppError as err:
+        _fail(ctx, err)
+    labels = {"sent": "Sent", "dry-run": "Would send", "unconfirmed": "Not confirmed"}
+    name = result["file"].rsplit("/", 1)[-1]
+    human = (
+        f'{labels[result["status"]]} {result["kind"]} {name} ({result["size"]:,} bytes) '
+        f'to {result["to"]} (+{result["phone"]})'
+    )
+    if result.get("sent_as") and result["sent_as"] != result["kind"]:
+        human += f'\nWhatsApp sent it as a {result["sent_as"]}.'
+    if result.get("note"):
+        human += f"\n{result['note']}"
+    _emit(ctx, result, human)
+    if result["status"] == "unconfirmed":
+        sys.exit(2)
+
+
 @cli.command()
 @click.argument("query")
 @click.pass_context
