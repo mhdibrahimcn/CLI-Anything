@@ -71,12 +71,18 @@ class FakeMac:
         self.opened = []
         self.returns = 0
         self.text = None
+        self.scripts = []
 
     def __call__(self, args, **kwargs):
         if args[0] == "open":
             self.opened.append(args[1])
             return subprocess.CompletedProcess(args, 0, "", "")
         script = args[2]
+        self.scripts.append(script)
+        if "whose frontmost is true" in script:
+            return subprocess.CompletedProcess(args, 0, "com.example.editor\n", "")
+        if "set visible" in script or script.endswith("to activate"):
+            return subprocess.CompletedProcess(args, 0, "", "")
         if "frontmost" in script:
             return subprocess.CompletedProcess(args, 0, "true\n", "")
         if "keystroke return" in script:
@@ -222,3 +228,10 @@ def test_cli_error_exit_code(data):
 def test_cli_find(data):
     result = CliRunner().invoke(cli, ["--json", "find", "asha"])
     assert [c["name"] for c in json.loads(result.output)] == ["Asha Menon", "Asha Rao"]
+
+
+def test_send_hides_whatsapp_and_restores_previous_app(mac):
+    core.send("Bilal", "hello", load_delay=0, confirm_timeout=1)
+    after_return = mac.scripts[[i for i, x in enumerate(mac.scripts) if "keystroke return" in x][0] + 1 :]
+    assert any("set visible" in x and "to false" in x for x in after_return)
+    assert after_return[-1] == 'tell application id "com.example.editor" to activate'

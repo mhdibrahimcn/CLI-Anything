@@ -181,6 +181,25 @@ def _press_return():
         raise WhatsAppError(f"Could not press Return in WhatsApp: {result.stderr.strip()}")
 
 
+def _frontmost_app():
+    result = _osascript(
+        'tell application "System Events" to get bundle identifier of '
+        "(first process whose frontmost is true)"
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _restore_focus(previous):
+    """Hide WhatsApp and bring back the app that was in front before sending."""
+    if not previous or previous == BUNDLE_ID:
+        return
+    _osascript(
+        f'tell application "System Events" to set visible of '
+        f'(first process whose bundle identifier is "{BUNDLE_ID}") to false'
+    )
+    _osascript(f'tell application id "{previous}" to activate')
+
+
 def _find_sent(text, since):
     """Return the chat JID of an outgoing message with this text recorded after `since`."""
     try:
@@ -201,7 +220,9 @@ def _find_sent(text, since):
     return row[0] if row else None
 
 
-def send(target, text, *, dry_run=False, load_delay=1.5, confirm_timeout=15.0):
+def send(
+    target, text, *, dry_run=False, load_delay=1.5, confirm_timeout=15.0, restore_focus=True
+):
     if not text.strip():
         raise WhatsAppError("Message is empty.")
     contact = resolve(target)
@@ -210,18 +231,24 @@ def send(target, text, *, dry_run=False, load_delay=1.5, confirm_timeout=15.0):
         return {**result, "status": "dry-run"}
 
     check_accessibility()
+    previous = _frontmost_app() if restore_focus else ""
     started = time.time()
     opened = subprocess.run(["open", send_url(contact.phone, text)], capture_output=True, text=True)
     if opened.returncode != 0:
         raise WhatsAppError(f"Could not open WhatsApp: {opened.stderr.strip()}")
 
-    deadline = time.time() + 10
-    while not _whatsapp_frontmost():
-        if time.time() > deadline:
-            raise WhatsAppError("WhatsApp did not come to the front. Nothing was sent.")
-        time.sleep(0.2)
-    time.sleep(load_delay)
-    _press_return()
+    try:
+        deadline = time.time() + 10
+        while not _whatsapp_frontmost():
+            if time.time() > deadline:
+                raise WhatsAppError("WhatsApp did not come to the front. Nothing was sent.")
+            time.sleep(0.2)
+        time.sleep(load_delay)
+        _press_return()
+        # Let WhatsApp take the keypress before it loses focus.
+        time.sleep(0.3)
+    finally:
+        _restore_focus(previous)
 
     deadline = time.time() + confirm_timeout
     while time.time() < deadline:
